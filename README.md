@@ -39,15 +39,19 @@ The action maps branch names to Azure SWA environments:
 | `release/v1.0` | staging | development | true |
 | `feature/my-feature` | featuremyfeature* | development | true |
 | `hotfix/urgent-fix` | hotfixurgentfix* | production | true |
+| any other branch (e.g. `my-branch`) | mybranch* | development | true |
 
-*Sanitized: alphanumeric, lowercase, max 20 characters
+*Sanitized: alphanumeric, lowercase, max 16 characters
+
+Branches that deploy to their own sanitized slot (a `$sanitized` mapping or no matching mapping) are
+reported as previews. Branches mapped to a named, long-lived environment such as `develop` are not.
 
 ## Inputs
 
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
-| `branch` | Branch name to resolve. Auto-detects if not provided. | No | Auto-detect |
-| `branch-mappings` | JSON object mapping branch patterns to environments | No | GitFlow defaults |
+| `branch` | Branch name to resolve. Auto-detects if not provided: `GITHUB_HEAD_REF` (pull request head branch), then `GITHUB_REF_NAME`, then git. | No | Auto-detect |
+| `branch-mappings` | JSON object mapping branch patterns to environments. Exact matches win, then glob patterns in the order listed. | No | GitFlow defaults |
 | `parent-branch-mappings` | JSON object mapping branches to their parent environment | No | GitFlow defaults |
 | `detect-source` | Whether to detect source environment for settings sync | No | `true` |
 
@@ -176,14 +180,27 @@ Azure SWA has specific requirements for environment names. This action sanitizes
 
 1. Removes all non-alphanumeric characters
 2. Converts to lowercase
-3. Truncates to 20 characters
+3. Truncates to 16 characters (the SWA maximum)
 
 | Original Branch | Sanitized Name |
 |----------------|----------------|
 | `feature/add-login` | `featureaddlogin` |
 | `feature/UPPER-Case` | `featureuppercase` |
-| `feature/very-long-branch-name-here` | `featureverylongbran` |
+| `feature/very-long-branch-name-here` | `featureverylongb` |
 | `hotfix/fix-123` | `hotfixfix123` |
+
+## Branch Patterns
+
+Patterns use shell glob syntax: `*` matches any characters (including `/`) and `?` matches one
+character. Every `*` in a pattern is honored (for example `team/*/feature/*`), and other characters
+such as `.` match literally. Mapping values must be strings; invalid JSON fails the step.
+
+## Safety
+
+- Inputs are passed to the script through environment variables, so branch names containing
+  shell syntax such as `$(...)` are treated as plain text.
+- If a non-production branch has no letters or numbers, the step fails instead of returning an
+  empty slot, which the SWA deploy action would treat as production.
 
 ## Default Mappings
 
