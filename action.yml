@@ -105,6 +105,11 @@ runs:
             echo "::error::$mappings_name must be a JSON object of string values"
             exit 1
           fi
+          # Values become single-line GITHUB_OUTPUT records; a line break could inject other outputs.
+          if ! jq -e 'all(.[]; test("[\r\n]") | not)' >/dev/null <<<"$mappings"; then
+            echo "::error::$mappings_name values must not contain line breaks"
+            exit 1
+          fi
         done
 
         # Glob matching: * and ? behave as in shell patterns (and * also matches /).
@@ -166,6 +171,10 @@ runs:
           echo "::error::Cannot determine branch. Please provide the 'branch' input."
           exit 1
         fi
+        if [[ "$branch" == *$'\n'* ]] || [[ "$branch" == *$'\r'* ]]; then
+          echo "::error::The branch name must not contain line breaks."
+          exit 1
+        fi
         echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
         # Sanitize branch
@@ -179,6 +188,12 @@ runs:
         if [[ -z "$target_env" ]] || [[ "$target_env" == '$sanitized' ]]; then
           target_env="$sanitized"
           branch_slot=true
+          # Only an explicit mapping may select production. A branch such as "prod-uction" sanitizes to
+          # "production", and SWA would publish a preview of that name to the live site.
+          if [[ "$target_env" == "production" ]]; then
+            echo "::error::Branch '$branch' sanitizes to 'production', which is reserved for the live site. Rename the branch or map it explicitly."
+            exit 1
+          fi
         fi
 
         # Handle production special case (empty slot for SWA)

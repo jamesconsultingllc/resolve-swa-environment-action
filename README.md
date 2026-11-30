@@ -189,6 +189,9 @@ Azure SWA has specific requirements for environment names. This action sanitizes
 | `feature/very-long-branch-name-here` | `featureverylongb` |
 | `hotfix/fix-123` | `hotfixfix123` |
 
+A branch whose sanitized name is `production` (for example `prod-uction`) fails the step: only an explicit
+mapping to `production` can deploy to the live site. Mapping values and branch names must not contain line breaks.
+
 ## Branch Patterns
 
 Patterns use shell glob syntax: `*` matches any characters (including `/`) and `?` matches one
