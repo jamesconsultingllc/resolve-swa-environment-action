@@ -101,8 +101,9 @@ runs:
 
         for mappings_name in branch-mappings parent-branch-mappings; do
           if [[ "$mappings_name" == branch-mappings ]]; then mappings="$branch_mappings"; else mappings="$parent_mappings"; fi
-          if ! jq -e 'type == "object" and all(.[]; type == "string")' >/dev/null 2>&1 <<<"$mappings"; then
-            echo "::error::$mappings_name must be a JSON object of string values"
+          # jq accepts several JSON documents in one input, so slurp and require exactly one object.
+          if ! jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "string"))' >/dev/null 2>&1 <<<"$mappings"; then
+            echo "::error::$mappings_name must be a single JSON object of string values"
             exit 1
           fi
           # Values become single-line GITHUB_OUTPUT records; a line break could inject other outputs.
