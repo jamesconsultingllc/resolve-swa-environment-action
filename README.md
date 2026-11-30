@@ -33,21 +33,35 @@ The action maps branch names to Azure SWA environments:
 
 | Branch | Target Environment | Source Environment | Is Preview |
 |--------|-------------------|-------------------|------------|
-| `main` | production (empty) | - | false |
-| `master` | production (empty) | - | false |
-| `develop` | development | - | false |
+| `main` | production (empty) | development | false |
+| `master` | production (empty) | development | false |
+| `develop` | development | development | false |
 | `release/v1.0` | staging | development | true |
 | `feature/my-feature` | featuremyfeature* | development | true |
 | `hotfix/urgent-fix` | hotfixurgentfix* | production | true |
+| any other branch (e.g. `my-branch`) | mybranch* | development | true |
 
-*Sanitized: alphanumeric, lowercase, max 20 characters
+*Sanitized: alphanumeric, lowercase, max 16 characters
+
+The source environment comes from `parent-branch-mappings`; a branch with no parent mapping always gets
+`development`, never `production`. Set `detect-source: 'false'` to leave it empty.
+
+`is-preview` is `true` for any non-production target when either:
+
+- the branch matches `feature/*`, `hotfix/*` or `release/*`, **whatever environment it maps to** (so
+  `release/v1.0` → `staging` is a preview), or
+- the branch deploys to its own sanitized slot (a `$sanitized` mapping, or no matching mapping).
+
+Other branches mapped to a named environment, such as `develop` → `development`, are not previews, and
+production is never a preview. If you gate settings overwrites or tests on `is-preview`, note that a
+custom mapping of a `release/*` branch to a long-lived environment still reports `true`.
 
 ## Inputs
 
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
-| `branch` | Branch name to resolve. Auto-detects if not provided. | No | Auto-detect |
-| `branch-mappings` | JSON object mapping branch patterns to environments | No | GitFlow defaults |
+| `branch` | Branch name to resolve. Auto-detects if not provided: `GITHUB_HEAD_REF` (pull request head branch), then `GITHUB_REF_NAME`, then git. | No | Auto-detect |
+| `branch-mappings` | JSON object mapping branch patterns to environments. Exact matches win, then glob patterns in the order listed. | No | GitFlow defaults |
 | `parent-branch-mappings` | JSON object mapping branches to their parent environment | No | GitFlow defaults |
 | `detect-source` | Whether to detect source environment for settings sync | No | `true` |
 
@@ -59,7 +73,7 @@ The action maps branch names to Azure SWA environments:
 | `target-environment` | Target environment/slot name | `featuremyfeature` |
 | `target-slot` | Alias for target-environment | `featuremyfeature` |
 | `source-environment` | Source environment for settings | `development` |
-| `is-preview` | Whether this is a preview environment | `true` |
+| `is-preview` | `true` for `feature/*`, `hotfix/*` and `release/*` branches and branches deployed to their own sanitized slot (never for production); see [How It Works](#how-it-works) | `true` |
 | `is-production` | Whether this is production | `false` |
 | `sanitized-branch` | Sanitized branch name | `featuremyfeature` |
 
@@ -176,14 +190,30 @@ Azure SWA has specific requirements for environment names. This action sanitizes
 
 1. Removes all non-alphanumeric characters
 2. Converts to lowercase
-3. Truncates to 20 characters
+3. Truncates to 16 characters (the SWA maximum)
 
 | Original Branch | Sanitized Name |
 |----------------|----------------|
 | `feature/add-login` | `featureaddlogin` |
 | `feature/UPPER-Case` | `featureuppercase` |
-| `feature/very-long-branch-name-here` | `featureverylongbran` |
+| `feature/very-long-branch-name-here` | `featureverylongb` |
 | `hotfix/fix-123` | `hotfixfix123` |
+
+A branch whose sanitized name is `production` (for example `prod-uction`) fails the step: only an explicit
+mapping to `production` can deploy to the live site. Mapping values and branch names must not contain line breaks.
+
+## Branch Patterns
+
+Patterns use shell glob syntax: `*` matches any characters (including `/`) and `?` matches one
+character. Every `*` in a pattern is honored (for example `team/*/feature/*`), and other characters
+such as `.` match literally. Mapping values must be strings; invalid JSON fails the step.
+
+## Safety
+
+- Inputs are passed to the script through environment variables, so branch names containing
+  shell syntax such as `$(...)` are treated as plain text.
+- If a non-production branch has no letters or numbers, the step fails instead of returning an
+  empty slot, which the SWA deploy action would treat as production.
 
 ## Default Mappings
 
@@ -235,9 +265,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      
+
       - name: Resolve Environment
         id: resolve-env
         uses: jamesconsultingllc/resolve-swa-environment-action@v1
@@ -272,7 +300,6 @@ jobs:
 ## Requirements
 
 - GitHub Actions runner with `bash` and `jq` installed (included in ubuntu-latest)
-- For source detection via git ancestry: `fetch-depth: 0` in checkout action
 
 ## License
 

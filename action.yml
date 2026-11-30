@@ -7,12 +7,12 @@ branding:
 
 inputs:
   branch:
-    description: 'Branch name to resolve. If not provided, auto-detects from git or GITHUB_REF_NAME.'
+    description: 'Branch name to resolve. If not provided, uses GITHUB_HEAD_REF (pull requests), then GITHUB_REF_NAME, then git.'
     required: false
     default: ''
   branch-mappings:
     description: |
-      JSON object mapping branch patterns to environments. Supports glob patterns.
+      JSON object mapping branch patterns to environments. Supports glob patterns; exact matches win, then patterns in the order listed.
       Default (GitFlow): {"main":"production","master":"production","develop":"development","release/*":"staging","feature/*":"$sanitized","hotfix/*":"$sanitized"}
       Use "$sanitized" as value to auto-generate slot name from branch.
     required: false
@@ -42,7 +42,7 @@ outputs:
     description: 'The source environment to copy settings from'
     value: ${{ steps.resolve.outputs.source_env }}
   is-preview:
-    description: 'Whether this is a preview environment (feature/hotfix/release branch)'
+    description: 'Whether this is a preview environment (feature/hotfix/release branch, or a branch deployed to its own sanitized slot)'
     value: ${{ steps.resolve.outputs.is_preview }}
   is-production:
     description: 'Whether this is the production environment'
@@ -57,11 +57,14 @@ runs:
     - name: Resolve Environment
       id: resolve
       shell: bash
+      env:
+        # Inputs are passed through the environment so branch names are never evaluated as shell code.
+        BRANCH_INPUT: ${{ inputs.branch }}
+        BRANCH_MAPPINGS_INPUT: ${{ inputs.branch-mappings }}
+        PARENT_MAPPINGS_INPUT: ${{ inputs.parent-branch-mappings }}
+        DETECT_SOURCE: ${{ inputs.detect-source }}
       run: |
-        branch_input="${{ inputs.branch }}"
-        branch_mappings_input='${{ inputs.branch-mappings }}'
-        parent_mappings_input='${{ inputs.parent-branch-mappings }}'
-        detect_source="${{ inputs.detect-source }}"
+        set -euo pipefail
 
         # Default GitFlow mappings
         default_branch_mappings='{
@@ -72,7 +75,7 @@ runs:
           "feature/*": "$sanitized",
           "hotfix/*": "$sanitized"
         }'
-        
+
         default_parent_mappings='{
           "feature/*": "development",
           "hotfix/*": "production",
@@ -80,57 +83,66 @@ runs:
         }'
 
         # Use provided mappings or defaults
-        if [[ -n "$branch_mappings_input" ]] && [[ "$branch_mappings_input" != "{}" ]]; then
-          branch_mappings="$branch_mappings_input"
+        if [[ -n "$BRANCH_MAPPINGS_INPUT" ]] && [[ "$BRANCH_MAPPINGS_INPUT" != "{}" ]]; then
+          branch_mappings="$BRANCH_MAPPINGS_INPUT"
           echo "Using custom branch mappings"
         else
           branch_mappings="$default_branch_mappings"
           echo "Using default GitFlow branch mappings"
         fi
 
-        if [[ -n "$parent_mappings_input" ]] && [[ "$parent_mappings_input" != "{}" ]]; then
-          parent_mappings="$parent_mappings_input"
+        if [[ -n "$PARENT_MAPPINGS_INPUT" ]] && [[ "$PARENT_MAPPINGS_INPUT" != "{}" ]]; then
+          parent_mappings="$PARENT_MAPPINGS_INPUT"
           echo "Using custom parent branch mappings"
         else
           parent_mappings="$default_parent_mappings"
           echo "Using default GitFlow parent mappings"
         fi
 
-        # Function to match branch against pattern
+        for mappings_name in branch-mappings parent-branch-mappings; do
+          if [[ "$mappings_name" == branch-mappings ]]; then mappings="$branch_mappings"; else mappings="$parent_mappings"; fi
+          # jq accepts several JSON documents in one input, so slurp and require exactly one object.
+          if ! jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "string"))' >/dev/null 2>&1 <<<"$mappings"; then
+            echo "::error::$mappings_name must be a single JSON object of string values"
+            exit 1
+          fi
+          # Values become single-line GITHUB_OUTPUT records; a line break could inject other outputs.
+          if ! jq -e 'all(.[]; test("[\r\n]") | not)' >/dev/null <<<"$mappings"; then
+            echo "::error::$mappings_name values must not contain line breaks"
+            exit 1
+          fi
+        done
+
+        # Glob matching: * and ? behave as in shell patterns (and * also matches /).
         match_pattern() {
           local branch="$1"
           local pattern="$2"
-          
-          # Convert glob pattern to regex
-          local regex=$(echo "$pattern" | sed 's/\*/.*/' | sed 's/\?/./')
-          
-          if [[ "$branch" =~ ^${regex}$ ]]; then
-            return 0
-          fi
-          return 1
+          # shellcheck disable=SC2053 # the unquoted right-hand side enables glob matching
+          [[ "$branch" == $pattern ]]
         }
 
         # Function to get environment for a branch
         get_env_for_branch() {
           local branch="$1"
           local mappings="$2"
-          
+
           # First try exact match
-          local env=$(echo "$mappings" | jq -r --arg b "$branch" '.[$b] // empty')
+          local env
+          env=$(jq -r --arg b "$branch" '.[$b] // empty' <<<"$mappings")
           if [[ -n "$env" ]]; then
             echo "$env"
             return
           fi
-          
-          # Then try pattern matching
+
+          # Then try patterns in the order they are listed
           while IFS= read -r pattern; do
             if [[ -z "$pattern" ]]; then continue; fi
             if match_pattern "$branch" "$pattern"; then
-              echo "$mappings" | jq -r --arg p "$pattern" '.[$p]'
+              jq -r --arg p "$pattern" '.[$p]' <<<"$mappings"
               return
             fi
-          done < <(echo "$mappings" | jq -r 'keys[]')
-          
+          done < <(jq -r 'keys_unsorted[]' <<<"$mappings")
+
           echo ""
         }
 
@@ -140,17 +152,28 @@ runs:
         }
 
         # Determine branch
-        if [[ -n "$branch_input" ]]; then
-          branch="$branch_input"
+        if [[ -n "$BRANCH_INPUT" ]]; then
+          branch="$BRANCH_INPUT"
           echo "Using provided branch: $branch"
-        elif [[ -n "$GITHUB_REF_NAME" ]]; then
+        elif [[ -n "${GITHUB_HEAD_REF:-}" ]]; then
+          # pull_request events: GITHUB_REF_NAME is "<number>/merge", the head branch is here
+          branch="$GITHUB_HEAD_REF"
+          echo "Using GITHUB_HEAD_REF: $branch"
+        elif [[ -n "${GITHUB_REF_NAME:-}" ]]; then
           branch="$GITHUB_REF_NAME"
           echo "Using GITHUB_REF_NAME: $branch"
         elif git rev-parse --git-dir > /dev/null 2>&1; then
           branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
           echo "Detected branch from git: $branch"
         else
+          branch=""
+        fi
+        if [[ -z "$branch" ]]; then
           echo "::error::Cannot determine branch. Please provide the 'branch' input."
+          exit 1
+        fi
+        if [[ "$branch" == *$'\n'* ]] || [[ "$branch" == *$'\r'* ]]; then
+          echo "::error::The branch name must not contain line breaks."
           exit 1
         fi
         echo "branch=$branch" >> "$GITHUB_OUTPUT"
@@ -161,26 +184,35 @@ runs:
 
         # Resolve target environment
         target_env=$(get_env_for_branch "$branch" "$branch_mappings")
-        
-        if [[ "$target_env" == '$sanitized' ]]; then
+        branch_slot=false
+
+        if [[ -z "$target_env" ]] || [[ "$target_env" == '$sanitized' ]]; then
           target_env="$sanitized"
+          branch_slot=true
+          # Only an explicit mapping may select production. A branch such as "prod-uction" sanitizes to
+          # "production", and SWA would publish a preview of that name to the live site.
+          if [[ "$target_env" == "production" ]]; then
+            echo "::error::Branch '$branch' sanitizes to 'production', which is reserved for the live site. Rename the branch or map it explicitly."
+            exit 1
+          fi
         fi
-        
-        if [[ -z "$target_env" ]]; then
-          target_env="$sanitized"
-        fi
-        
+
         # Handle production special case (empty slot for SWA)
         if [[ "$target_env" == "production" ]]; then
           echo "target_env=" >> "$GITHUB_OUTPUT"
           echo "is_production=true" >> "$GITHUB_OUTPUT"
           echo "is_preview=false" >> "$GITHUB_OUTPUT"
         else
+          # An empty slot would make the SWA deploy action publish to production.
+          if [[ -z "$target_env" ]]; then
+            echo "::error::Branch '$branch' has no letters or numbers, so no preview environment name can be derived from it."
+            exit 1
+          fi
           echo "target_env=$target_env" >> "$GITHUB_OUTPUT"
           echo "is_production=false" >> "$GITHUB_OUTPUT"
-          
+
           # Check if preview
-          if [[ "$branch" == feature/* ]] || [[ "$branch" == hotfix/* ]] || [[ "$branch" == release/* ]]; then
+          if [[ "$branch" == feature/* ]] || [[ "$branch" == hotfix/* ]] || [[ "$branch" == release/* ]] || [[ "$branch_slot" == true ]]; then
             echo "is_preview=true" >> "$GITHUB_OUTPUT"
           else
             echo "is_preview=false" >> "$GITHUB_OUTPUT"
@@ -189,26 +221,13 @@ runs:
         echo "Resolved target environment: $target_env"
 
         # Resolve source environment (if requested)
-        if [[ "$detect_source" == "true" ]]; then
+        source_env=""
+        if [[ "$DETECT_SOURCE" == "true" ]]; then
           source_env=$(get_env_for_branch "$branch" "$parent_mappings")
-          
-          if [[ -z "$source_env" ]]; then
-            # Fall back to git ancestry detection if in a git repo
-            if git rev-parse --git-dir > /dev/null 2>&1; then
-              parent_commit=$(git merge-base HEAD origin/develop 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || echo "")
-              if [[ -n "$parent_commit" ]]; then
-                if git merge-base --is-ancestor "$parent_commit" origin/develop 2>/dev/null; then
-                  source_env="development"
-                else
-                  source_env="production"
-                fi
-              else
-                source_env="development"
-              fi
-            else
-              source_env="development"
-            fi
-          fi
+
+          # Branches without a parent mapping always inherit from development, never production, so production
+          # settings are only copied where a mapping explicitly asks for them.
+          if [[ -z "$source_env" ]]; then source_env="development"; fi
           echo "source_env=$source_env" >> "$GITHUB_OUTPUT"
           echo "Resolved source environment: $source_env"
         else
