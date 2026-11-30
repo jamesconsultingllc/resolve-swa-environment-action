@@ -43,8 +43,15 @@ The action maps branch names to Azure SWA environments:
 
 *Sanitized: alphanumeric, lowercase, max 16 characters
 
-Branches that deploy to their own sanitized slot (a `$sanitized` mapping or no matching mapping) are
-reported as previews. Branches mapped to a named, long-lived environment such as `develop` are not.
+`is-preview` is `true` for any non-production target when either:
+
+- the branch matches `feature/*`, `hotfix/*` or `release/*`, **whatever environment it maps to** (so
+  `release/v1.0` → `staging` is a preview), or
+- the branch deploys to its own sanitized slot (a `$sanitized` mapping, or no matching mapping).
+
+Other branches mapped to a named environment, such as `develop` → `development`, are not previews, and
+production is never a preview. If you gate settings overwrites or tests on `is-preview`, note that a
+custom mapping of a `release/*` branch to a long-lived environment still reports `true`.
 
 ## Inputs
 
@@ -63,7 +70,7 @@ reported as previews. Branches mapped to a named, long-lived environment such as
 | `target-environment` | Target environment/slot name | `featuremyfeature` |
 | `target-slot` | Alias for target-environment | `featuremyfeature` |
 | `source-environment` | Source environment for settings | `development` |
-| `is-preview` | Whether this is a preview environment | `true` |
+| `is-preview` | `true` for `feature/*`, `hotfix/*` and `release/*` branches and branches deployed to their own sanitized slot (never for production); see [How It Works](#how-it-works) | `true` |
 | `is-production` | Whether this is production | `false` |
 | `sanitized-branch` | Sanitized branch name | `featuremyfeature` |
 
