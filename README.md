@@ -33,15 +33,18 @@ The action maps branch names to Azure SWA environments:
 
 | Branch | Target Environment | Source Environment | Is Preview |
 |--------|-------------------|-------------------|------------|
-| `main` | production (empty) | - | false |
-| `master` | production (empty) | - | false |
-| `develop` | development | - | false |
+| `main` | production (empty) | development | false |
+| `master` | production (empty) | development | false |
+| `develop` | development | development | false |
 | `release/v1.0` | staging | development | true |
 | `feature/my-feature` | featuremyfeature* | development | true |
 | `hotfix/urgent-fix` | hotfixurgentfix* | production | true |
 | any other branch (e.g. `my-branch`) | mybranch* | development | true |
 
 *Sanitized: alphanumeric, lowercase, max 16 characters
+
+The source environment comes from `parent-branch-mappings`; a branch with no parent mapping always gets
+`development`, never `production`. Set `detect-source: 'false'` to leave it empty.
 
 `is-preview` is `true` for any non-production target when either:
 
@@ -262,9 +265,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      
+
       - name: Resolve Environment
         id: resolve-env
         uses: jamesconsultingllc/resolve-swa-environment-action@v1
@@ -299,7 +300,6 @@ jobs:
 ## Requirements
 
 - GitHub Actions runner with `bash` and `jq` installed (included in ubuntu-latest)
-- For source detection via git ancestry: `fetch-depth: 0` in checkout action
 
 ## License
 
